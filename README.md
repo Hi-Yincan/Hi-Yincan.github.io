@@ -5,20 +5,22 @@
 ## 仓库内容
 
 - `deployment.json`：来源仓库及固定的完整提交 SHA。
-- `.github/workflows/deploy.yml`：检出、构建、验证和手动发布。
+- `.github/workflows/deploy.yml`：核验访客产物、按需重建和手动发布。
 - 本说明：职责与回退方法。
 
-不使用模板或 Git submodule；CI 临时检出 LifeOS，源码、依赖和构建产物不提交到此仓库。读取公开源码使用工作流自带的只读权限，无需额外长期 token。
+源码、依赖和构建产物不提交到此仓库。工作流使用内置的 contents:read 和 actions:read 权限读取公开 LifeOS 及其产物，无需额外长期 token。
 
 ## 发布
 
 1. 在 LifeOS 完成功能、合并和产品 CI。
 2. 将此仓库 `deployment.json` 的 commit 更新为已验证的 LifeOS **40 位完整 SHA**，评审后提交 main。
-3. 在 Actions 手动运行 **Publish visitor OS**。`deploy=false` 只构建验证；`deploy=true` 才部署。普通 push 不自动上线。
-4. 工作流使用固定 Node/Yarn，完成访客构建、lint、单元/服务和浏览器测试。只上传 `source/out`，包含所需 `.index`；不会上传运行目录或密钥。
+3. 在 main 手动运行 **Publish visitor OS**。默认 `deploy=false` 只验证，`deploy=true` 才部署。普通 push 不自动上线。`expected_commit` 和 `expected_config` 可分别限定源码与发布配置的 SHA。
+4. 工作流只复用同一 SHA 在 LifeOS main 的 Product checks 成功运行中生成的访客产物，按 ID 下载并校验摘要、版本、域名、索引和公开内容。未通过检查或校验不符立即停止。产物缺失、过期或指定 `rebuild=true` 时按固定 SHA 重新构建，完成 lint、单元、服务和完整浏览器测试。仅把 `source/out` 上传到 Pages，保留 `.index`。
 5. 检查 https://hyc.ac/release.json 的源码及发布配置 SHA，验证首页、作品集、商店、设置、https://hyc.ac/blog/ 和 https://hyc.ac/gallery/。
 
 Pages 使用 GitHub Actions 模式，自定义域名在本仓库 Pages 设置中为 `hyc.ac`。域名现有 DNS 保持不变；LifeOS 源码仓库不再直接托管生产 Pages。部署 job 使用 pages:write + OIDC；构建 job 不获得 Pages 写权限。
+
+也可以在 LifeOS 仓库执行 `node scripts/product/publish-pages.mjs <完整源码SHA>`。默认仅验证已固定的版本。显式指定 `--pin` 会创建并合并只更新版本文件的 PR，指定 `--deploy` 才上线。命令等待检查结束并在部署后核对线上版本，详见 [发布手册](https://github.com/Hi-Yincan/LifeOS/blob/main/specs/deployment/pages.md)。
 
 ## 回退
 
