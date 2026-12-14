@@ -1,4 +1,4 @@
-name: Publish visitor OS
+name: Publish LifeOS
 
 on:
   workflow_dispatch:
@@ -6,14 +6,25 @@ on:
       deploy:
         description: Deploy the validated build to hyc.ac
         type: boolean
-        default: true
+        default: false
         required: true
+      expected_commit:
+        description: Optional guard against a changed deployment.json (full LifeOS SHA)
+        type: string
+      expected_config:
+        description: Optional guard against a changed publisher main (full publisher SHA)
+        type: string
+      rebuild:
+        description: Rebuild and retest the pinned version even if a verified artifact exists
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: pages-production
+  group: pages-${{ inputs.deploy && 'production' || 'validation' }}
   cancel-in-progress: false
 
 jobs:
@@ -21,62 +32,168 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    defaults:
-      run:
-        working-directory: source
-    outputs:
-      source_commit: ${{ steps.lock.outputs.commit }}
     steps:
       - name: Check out publishing configuration
         uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Validate pinned source
+      - name: Verify pin and find the successful LifeOS main build
         id: lock
-        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          EXPECTED_CONFIG: ${{ inputs.expected_config }}
+          REBUILD: ${{ inputs.rebuild }}
         run: |
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
           import { readFileSync, appendFileSync } from 'node:fs';
-          const lock = JSON.parse(readFileSync('deployment.json', 'utf8'));
-          assert.equal(lock.repository, 'Hi-Yincan/LifeOS');
-          assert.match(lock.commit, /^[0-9a-f]{40}$/);
-          appendFileSync(process.env.GITHUB_OUTPUT, `repository=${lock.repository}\ncommit=${lock.commit}\n`);
+          const { repository, commit } = JSON.parse(readFileSync('deployment.json', 'utf8'));
+          assert.equal(repository, 'Hi-Yincan/LifeOS');
+          assert.match(commit, /^[0-9a-f]{40}$/);
+          if (process.env.EXPECTED_COMMIT) assert.equal(commit, process.env.EXPECTED_COMMIT);
+          if (process.env.EXPECTED_CONFIG) assert.equal(process.env.GITHUB_SHA, process.env.EXPECTED_CONFIG);
+          const output = (name, value) => appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
+          output('commit', commit);
+          const api = path => JSON.parse(execFileSync('gh', ['api', `repos/${repository}/actions/${path}`]));
+          const [run] = api(`workflows/main.yml/runs?event=push&branch=main&head_sha=${commit}&per_page=1`).workflow_runs;
+          if (run) {
+            assert.equal(run.head_repository.full_name, repository);
+            assert.equal(run.path, '.github/workflows/main.yml');
+            assert.equal(run.event, 'push');
+            assert.equal(run.head_branch, 'main');
+            assert.equal(run.head_sha, commit);
+            assert.equal(run.status, 'completed', 'Product checks are still running');
+            assert.equal(run.conclusion, 'success', 'Product checks did not pass');
+          } else {
+            const comparison = JSON.parse(execFileSync('gh', ['api', `repos/${repository}/compare/${commit}...main?per_page=1`]));
+            assert.equal(comparison.merge_base_commit.sha, commit, 'Historical release must be part of LifeOS main');
+          }
+          if (run && process.env.REBUILD !== 'true') {
+            const name = `site-${commit}-${run.run_attempt}`;
+            const { artifacts } = api(`runs/${run.id}/artifacts?name=${name}`);
+            const artifact = artifacts.find(item => item.name === name && !item.expired);
+            if (artifact) {
+              assert.equal(artifact.workflow_run.id, run.id);
+              assert.equal(artifact.workflow_run.head_sha, commit);
+              assert.match(artifact.digest, /^sha256:[a-f0-9]{64}$/);
+              output('run', run.id);
+              output('artifact', artifact.id);
+              output('digest', artifact.digest);
+              console.log(`Using ${name} from ${run.html_url}`);
+            }
+          }
           NODE
-      - name: Check out exact LifeOS version
+      - name: Download the tested LifeOS site
+        if: steps.lock.outputs.artifact
+        uses: actions/download-artifact@v8
+        with:
+          repository: Hi-Yincan/LifeOS
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.lock.outputs.run }}
+          artifact-ids: ${{ steps.lock.outputs.artifact }}
+          path: ${{ runner.temp }}/checked
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Unpack the verified site
+        if: steps.lock.outputs.artifact
+        run: |
+          python3 - <<'PY'
+          import os, tarfile
+          from pathlib import Path
+          with tarfile.open(Path(os.environ["RUNNER_TEMP"]) / "checked/site.tar", "r:") as site:
+              if any(not (entry.isdir() or entry.isfile()) for entry in site):
+                  raise ValueError("Only regular files and directories are allowed")
+              if sum(entry.size for entry in site) >= 1024 ** 3:
+                  raise ValueError("Site exceeds Pages size limit")
+              site.extractall("source/out", filter="data")
+          PY
+      - name: Check out exact LifeOS version for a full rebuild
+        if: '!steps.lock.outputs.artifact'
         uses: actions/checkout@v5
         with:
-          repository: ${{ steps.lock.outputs.repository }}
+          repository: Hi-Yincan/LifeOS
           ref: ${{ steps.lock.outputs.commit }}
           path: source
           persist-credentials: false
       - uses: actions/setup-node@v5
+        if: '!steps.lock.outputs.artifact'
         with:
           node-version-file: source/.node-version
-      - run: npm install --global yarn@1.22.22
-      - run: yarn install --frozen-lockfile --ignore-scripts --non-interactive
-      - run: node scripts/product/build.mjs --public
-      - run: yarn lint
-      - run: yarn test:unit
-      - run: yarn test:server
-      - run: yarn playwright install --with-deps chromium
-      - run: yarn playwright test --config=playwright.public.config.ts
+          package-manager-cache: false
+      - uses: actions/cache@v5
+        if: '!steps.lock.outputs.artifact'
+        with:
+          path: source/node_modules
+          key: modules-${{ runner.os }}-${{ runner.arch }}-yarn1.22.22-${{ hashFiles('source/.node-version', 'source/package.json', 'source/yarn.lock', 'source/vendor/*.tgz') }}
+      - name: Rebuild and check the pinned LifeOS site
+        id: rebuild
+        if: '!steps.lock.outputs.artifact'
+        working-directory: source
+        run: |
+          npm install --global yarn@1.22.22
+          yarn install --frozen-lockfile --ignore-scripts --non-interactive
+          # 历史提交的构建脚本需要额外参数才能导出公开快照。
+          if [[ -f playwright.public.config.ts ]]; then
+            echo "legacy=true" >> "$GITHUB_OUTPUT"
+            node scripts/product/build.mjs --public
+          else
+            yarn build
+          fi
+          yarn lint
+          yarn test:unit
+          yarn test:server
+      - uses: actions/cache@v5
+        if: '!steps.lock.outputs.artifact'
+        with:
+          path: ~/.cache/ms-playwright
+          key: chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('source/node_modules/playwright-core/browsers.json') }}
+      - name: Run all browser tests on a rebuild
+        if: '!steps.lock.outputs.artifact'
+        working-directory: source
         env:
-          PUBLIC_DEPLOYMENT: '1'
+          LEGACY: ${{ steps.rebuild.outputs.legacy }}
+        run: |
+          yarn playwright install --only-shell chromium
+          if [[ "$LEGACY" == true ]]; then
+            PUBLIC_DEPLOYMENT=1 yarn playwright test --config=playwright.public.config.ts --workers=2
+          else
+            yarn e2e:product
+          fi
       - name: Record and verify deployment provenance
+        working-directory: source/out
         env:
           SOURCE_COMMIT: ${{ steps.lock.outputs.commit }}
+          SOURCE_RUN: ${{ steps.lock.outputs.run }}
+          SOURCE_ARTIFACT: ${{ steps.lock.outputs.artifact }}
+          SOURCE_DIGEST: ${{ steps.lock.outputs.digest }}
+          LEGACY: ${{ steps.rebuild.outputs.legacy }}
         run: |
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
-          import { readFileSync, writeFileSync, appendFileSync } from 'node:fs';
-          const release = JSON.parse(readFileSync('out/release.json', 'utf8'));
-          assert.equal(release.commit, process.env.SOURCE_COMMIT);
+          import { readFileSync, writeFileSync, appendFileSync, existsSync } from 'node:fs';
+          const env = process.env;
+          const release = JSON.parse(readFileSync('release.json', 'utf8'));
+          assert.equal(release.commit, env.SOURCE_COMMIT);
           assert.equal(release.dirty, false);
-          assert.equal(release.mode, 'visitor');
-          release.publisher = { repository: process.env.GITHUB_REPOSITORY, commit: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID };
-          writeFileSync('out/release.json', JSON.stringify(release, null, 2) + '\n');
-          appendFileSync(process.env.GITHUB_STEP_SUMMARY, `LifeOS: \`${release.commit}\`\n\nPublisher: \`${release.publisher.commit}\`\n`);
+          if (env.LEGACY === 'true') {
+            assert.ok(!env.SOURCE_RUN && !env.SOURCE_ARTIFACT);
+            assert.equal(release.mode, 'visitor');
+            release.mode = 'static';
+          }
+          assert.equal(release.mode, 'static');
+          assert.equal(readFileSync('CNAME', 'utf8').trim(), 'hyc.ac');
+          for (const file of ['index.html', '.nojekyll']) assert.ok(existsSync(file), file);
+          for (const file of ['.index/fs.9p.json', 'content/projects.json', 'content/profile.json']) JSON.parse(readFileSync(file, 'utf8'));
+          for (const dir of ['.git', 'server', '.runtime', 'api', 'private']) assert.ok(!existsSync(dir), dir);
+          release.publisher = { repository: env.GITHUB_REPOSITORY, commit: env.GITHUB_SHA, runId: env.GITHUB_RUN_ID };
+          if (env.SOURCE_RUN) {
+            release.publisher.sourceBuild = { runId: env.SOURCE_RUN, artifactId: env.SOURCE_ARTIFACT, digest: env.SOURCE_DIGEST };
+          }
+          writeFileSync('release.json', JSON.stringify(release, null, 2) + '\n');
+          const origin = env.SOURCE_RUN ? `[Product checks #${env.SOURCE_RUN}](https://github.com/Hi-Yincan/LifeOS/actions/runs/${env.SOURCE_RUN})` : 'Full rebuild';
+          appendFileSync(env.GITHUB_STEP_SUMMARY, `LifeOS: \`${release.commit}\`\n\nPublisher: \`${release.publisher.commit}\`\n\nBuild: ${origin}\n`);
           NODE
       - uses: actions/upload-pages-artifact@v5.0.0
         with:
@@ -86,14 +203,14 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
-          name: public-test-results
+          name: product-test-results
           path: |
             source/playwright-report/
             source/test-results/
           retention-days: 14
 
   deploy:
-    if: inputs.deploy
+    if: inputs.deploy && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     permissions:
