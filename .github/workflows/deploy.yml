@@ -1,4 +1,4 @@
-name: Publish visitor OS
+name: Publish LifeOS
 
 on:
   workflow_dispatch:
@@ -71,7 +71,7 @@ jobs:
             assert.equal(comparison.merge_base_commit.sha, commit, 'Historical release must be part of LifeOS main');
           }
           if (run && process.env.REBUILD !== 'true') {
-            const name = `visitor-${commit}-${run.run_attempt}`;
+            const name = `site-${commit}-${run.run_attempt}`;
             const { artifacts } = api(`runs/${run.id}/artifacts?name=${name}`);
             const artifact = artifacts.find(item => item.name === name && !item.expired);
             if (artifact) {
@@ -85,7 +85,7 @@ jobs:
             }
           }
           NODE
-      - name: Download the checked visitor build
+      - name: Download the tested LifeOS site
         if: steps.lock.outputs.artifact
         uses: actions/download-artifact@v8
         with:
@@ -102,7 +102,7 @@ jobs:
           python3 - <<'PY'
           import os, tarfile
           from pathlib import Path
-          with tarfile.open(Path(os.environ["RUNNER_TEMP"]) / "checked/visitor.tar", "r:") as site:
+          with tarfile.open(Path(os.environ["RUNNER_TEMP"]) / "checked/site.tar", "r:") as site:
               if any(not (entry.isdir() or entry.isfile()) for entry in site):
                   raise ValueError("Only regular files and directories are allowed")
               if sum(entry.size for entry in site) >= 1024 ** 3:
@@ -127,13 +127,20 @@ jobs:
         with:
           path: source/node_modules
           key: modules-${{ runner.os }}-${{ runner.arch }}-yarn1.22.22-${{ hashFiles('source/.node-version', 'source/package.json', 'source/yarn.lock', 'source/vendor/*.tgz') }}
-      - name: Rebuild and check the visitor site
+      - name: Rebuild and check the pinned LifeOS site
+        id: rebuild
         if: '!steps.lock.outputs.artifact'
         working-directory: source
         run: |
           npm install --global yarn@1.22.22
           yarn install --frozen-lockfile --ignore-scripts --non-interactive
-          node scripts/product/build.mjs --public
+          # 历史提交的构建脚本需要额外参数才能导出公开快照。
+          if [[ -f playwright.public.config.ts ]]; then
+            echo "legacy=true" >> "$GITHUB_OUTPUT"
+            node scripts/product/build.mjs --public
+          else
+            yarn build
+          fi
           yarn lint
           yarn test:unit
           yarn test:server
@@ -142,12 +149,18 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('source/node_modules/playwright-core/browsers.json') }}
-      - name: Run the full visitor browser suite on a rebuild
+      - name: Run all browser tests on a rebuild
         if: '!steps.lock.outputs.artifact'
         working-directory: source
+        env:
+          LEGACY: ${{ steps.rebuild.outputs.legacy }}
         run: |
           yarn playwright install --only-shell chromium
-          PUBLIC_DEPLOYMENT=1 yarn playwright test --config=playwright.public.config.ts --workers=2
+          if [[ "$LEGACY" == true ]]; then
+            PUBLIC_DEPLOYMENT=1 yarn playwright test --config=playwright.public.config.ts --workers=2
+          else
+            yarn e2e:product
+          fi
       - name: Record and verify deployment provenance
         working-directory: source/out
         env:
@@ -155,6 +168,7 @@ jobs:
           SOURCE_RUN: ${{ steps.lock.outputs.run }}
           SOURCE_ARTIFACT: ${{ steps.lock.outputs.artifact }}
           SOURCE_DIGEST: ${{ steps.lock.outputs.digest }}
+          LEGACY: ${{ steps.rebuild.outputs.legacy }}
         run: |
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
@@ -163,7 +177,12 @@ jobs:
           const release = JSON.parse(readFileSync('release.json', 'utf8'));
           assert.equal(release.commit, env.SOURCE_COMMIT);
           assert.equal(release.dirty, false);
-          assert.equal(release.mode, 'visitor');
+          if (env.LEGACY === 'true') {
+            assert.ok(!env.SOURCE_RUN && !env.SOURCE_ARTIFACT);
+            assert.equal(release.mode, 'visitor');
+            release.mode = 'static';
+          }
+          assert.equal(release.mode, 'static');
           assert.equal(readFileSync('CNAME', 'utf8').trim(), 'hyc.ac');
           for (const file of ['index.html', '.nojekyll']) assert.ok(existsSync(file), file);
           for (const file of ['.index/fs.9p.json', 'content/projects.json', 'content/profile.json']) JSON.parse(readFileSync(file, 'utf8'));
@@ -184,7 +203,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
-          name: public-test-results
+          name: product-test-results
           path: |
             source/playwright-report/
             source/test-results/
