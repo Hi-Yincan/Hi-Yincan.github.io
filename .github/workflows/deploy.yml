@@ -10,11 +10,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Verify read-only metadata and download authorization without following redirects
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          repository: Hi-Yincan/LifeOS
+          github-token: ${{ github.token }}
+          run-id: 49404547607
+          artifact-ids: 16813924550
+          path: ${{ runner.temp }}/checked
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Check the exact public Git tree receipt
         run: |
-          base=https://api.github.com/repos/Hi-Yincan/LifeOS/actions
-          for path in workflows/main.yml/runs runs/49318361597/artifacts artifacts/16772680286/zip; do
-            curl --silent --show-error -o /dev/null -w "$path %{http_code}\n" -H "Authorization: Bearer $GH_TOKEN" "$base/$path"
-          done
+          printf '%s\n' 2f6d3affa7ec62f6dbe6560787efe18c01b8f901 | cmp - "$RUNNER_TEMP/checked/product-tree"
