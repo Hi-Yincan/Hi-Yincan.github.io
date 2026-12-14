@@ -121,8 +121,11 @@ jobs:
         if: '!steps.lock.outputs.artifact'
         with:
           node-version-file: source/.node-version
-          cache: yarn
-          cache-dependency-path: source/yarn.lock
+      - uses: actions/cache@v5
+        if: '!steps.lock.outputs.artifact'
+        with:
+          path: source/node_modules
+          key: modules-${{ runner.os }}-${{ runner.arch }}-yarn1.22.22-${{ hashFiles('source/.node-version', 'source/package.json', 'source/yarn.lock', 'source/vendor/*.tgz') }}
       - name: Rebuild and check the visitor site
         if: '!steps.lock.outputs.artifact'
         working-directory: source
