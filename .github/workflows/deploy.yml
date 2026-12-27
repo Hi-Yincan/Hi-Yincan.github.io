@@ -172,8 +172,9 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
-          import { readFileSync, writeFileSync, appendFileSync, existsSync } from 'node:fs';
+          import { readFileSync, writeFileSync, appendFileSync, existsSync, readdirSync } from 'node:fs';
           const env = process.env;
+          assert.equal(env.GITHUB_REPOSITORY, 'Hi-Yincan/Hi-Yincan.github.io');
           const release = JSON.parse(readFileSync('release.json', 'utf8'));
           assert.equal(release.commit, env.SOURCE_COMMIT);
           assert.equal(release.dirty, false);
@@ -185,13 +186,23 @@ jobs:
           assert.equal(release.mode, 'static');
           assert.equal(readFileSync('CNAME', 'utf8').trim(), 'hyc.ac');
           for (const file of ['index.html', '.nojekyll']) assert.ok(existsSync(file), file);
-          for (const file of ['.index/fs.9p.json', 'content/projects.json', 'content/profile.json']) JSON.parse(readFileSync(file, 'utf8'));
+          for (const file of ['.index/fs.9p.json', 'content/projects.json']) JSON.parse(readFileSync(file, 'utf8'));
+          if (release.content === 'projects-only') {
+            assert.deepEqual(readdirSync('content'), ['projects.json']);
+            assert.ok(!existsSync('System/LifeOS/avatar.png'));
+          } else {
+            // 旧版回退仍按原格式核验资料文件。未知的新格式需要明确支持。
+            assert.equal(release.content, undefined);
+            JSON.parse(readFileSync('content/profile.json', 'utf8'));
+          }
           for (const dir of ['.git', 'server', '.runtime', 'api', 'private']) assert.ok(!existsSync(dir), dir);
-          release.publisher = { repository: env.GITHUB_REPOSITORY, commit: env.GITHUB_SHA, runId: env.GITHUB_RUN_ID };
+          release.publisher = { commit: env.GITHUB_SHA, runId: env.GITHUB_RUN_ID };
           if (env.SOURCE_RUN) {
             release.publisher.sourceBuild = { runId: env.SOURCE_RUN, artifactId: env.SOURCE_ARTIFACT, digest: env.SOURCE_DIGEST };
           }
-          writeFileSync('release.json', JSON.stringify(release, null, 2) + '\n');
+          const metadata = JSON.stringify(release, null, 2);
+          assert.doesNotMatch(metadata, /yin[ ._-]?can/i);
+          writeFileSync('release.json', metadata + '\n');
           const origin = env.SOURCE_RUN ? `[Product checks #${env.SOURCE_RUN}](https://github.com/Hi-Yincan/LifeOS/actions/runs/${env.SOURCE_RUN})` : 'Full rebuild';
           appendFileSync(env.GITHUB_STEP_SUMMARY, `LifeOS: \`${release.commit}\`\n\nPublisher: \`${release.publisher.commit}\`\n\nBuild: ${origin}\n`);
           NODE
