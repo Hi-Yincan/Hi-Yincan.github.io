@@ -18,6 +18,8 @@
 4. 工作流只复用 LifeOS main 上该 SHA 对应的成功 Product checks 产物 `site-<SHA>-<运行尝试编号>`，按 ID 下载并校验 SHA-256、版本、域名、索引和公开内容。检查失败或校验不符立即停止。归档缺失、过期或指定 `rebuild=true` 时按固定 SHA 执行 `yarn build`、lint、单元、服务和完整浏览器测试。仅把 `source/out` 上传到 Pages，保留 `.index`。
 5. 检查 https://hyc.ac/release.json 的源码及发布配置 SHA，验证首页、作品集、商店、设置、https://hyc.ac/blog/ 和 https://hyc.ac/gallery/。
 
+新版站点声明 `content: "projects-only"`。工作流只接受作品快照，拒绝旧个人资料和旧头像文件。公开版本记录保留源码 SHA、配置 SHA、运行编号及归档校验信息，仓库名称仅在工作流内核对。回退到无内容标记的历史版本时仍会按旧格式检查个人资料，上线前需核对该版本的公开范围。
+
 Pages 使用 GitHub Actions 模式，自定义域名在本仓库 Pages 设置中为 `hyc.ac`。域名现有 DNS 保持不变；LifeOS 源码仓库不再直接托管生产 Pages。部署 job 使用 pages:write + OIDC；构建 job 不获得 Pages 写权限。
 
 也可以在 LifeOS 仓库执行 `node scripts/product/publish-pages.mjs <完整源码SHA>`。默认仅验证已固定的版本。显式指定 `--pin` 会创建并合并只更新版本文件的 PR，指定 `--deploy` 才上线。命令等待检查结束并在部署后核对线上版本，详见 [发布手册](https://github.com/Hi-Yincan/LifeOS/blob/main/specs/deployment/pages.md)。
